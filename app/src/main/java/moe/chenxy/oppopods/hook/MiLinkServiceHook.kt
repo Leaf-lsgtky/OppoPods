@@ -2,7 +2,6 @@ package moe.chenxy.oppopods.hook
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
-import android.os.Bundle
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -18,6 +17,7 @@ import moe.chenxy.oppopods.R
 import moe.chenxy.oppopods.BuildConfig
 import moe.chenxy.oppopods.pods.CustomButtonFunction
 import moe.chenxy.oppopods.pods.CustomButtonPosition
+import moe.chenxy.oppopods.pods.DeviceProfileStore
 import moe.chenxy.oppopods.pods.SpatialAudioMode
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.BatteryParams
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.MilinkSpatialAudioOptionSettings
@@ -66,6 +66,7 @@ object MiLinkServiceHook : HookContext() {
     private var currentGameMode = false
     private var currentSpatialAudioMode = SpatialAudioMode.OFF
     private var currentSpatialSound = false
+    private val spatialAudioState = MiLinkSpatialAudioState()
     private var milinkSpatialAudioOptionEnabled = OppoPodsPrefsKey.DEFAULT_MILINK_SPATIAL_AUDIO_OPTION_ENABLED
     private var customButtonFunction = CustomButtonFunction.GAME_MODE
     private var customButtonPosition = CustomButtonPosition.UPPER
@@ -77,14 +78,9 @@ object MiLinkServiceHook : HookContext() {
     private var lastHeadsetDevice: BluetoothDevice? = null
     private var lastProfileContext: Any? = null
     private var customButtonDetail: WeakReference<View>? = null
+    private var spatialAudioDetail: WeakReference<View>? = null
     private val lowerCustomButtonViews = mutableListOf<WeakReference<View>>()
     private var lastCustomButtonClickMs = 0L
-    // 捕获已 attach 的 CirculateServiceInfo，用于在空间音频开关变化时即时更新
-    // serviceProperties.headset_switch_state 并重新触发 setHeadsetId 让面板重读 Bundle
-    private var lastCirculateServiceInfo: WeakReference<Any>? = null
-    private var lastCirculateHeadsetId: String? = null
-    private var lastCirculateHeadsetType: Int = 0
-
     override fun onHook() {
         Log.d(TAG, "MiLink hook initialized; custom placement resolver=runtime-suffix")
         hookContextEntry()
@@ -96,7 +92,7 @@ object MiLinkServiceHook : HookContext() {
         hookFindRingCommand()
         hookFindRingTitle()
         hookCustomButtonPlacementForTypeOne()
-        hookCirculateHeadsetServiceInfo()
+        hookSpatialAudioCardVisibility()
         hookHeadSetsDetailDetach()
     }
 
@@ -109,15 +105,14 @@ object MiLinkServiceHook : HookContext() {
         lastHeadsetDevice = null
         lastProfileContext = null
         customButtonDetail = null
+        spatialAudioDetail = null
         lowerCustomButtonViews.forEach { reference ->
             runCatching { reference.get()?.setOnClickListener(null) }
         }
         lowerCustomButtonViews.clear()
         lastCustomButtonClickMs = 0L
         gameModeIcon = null
-        lastCirculateServiceInfo = null
-        lastCirculateHeadsetId = null
-        lastCirculateHeadsetType = 0
+        spatialAudioState.clear()
     }
 
     // 自定义按钮（被劫持的 MiRing 面板控件）某个功能的行为定义。
@@ -225,7 +220,7 @@ object MiLinkServiceHook : HookContext() {
             hookBluetoothDeviceResult(className, "getBatteryLevel") { 1 }
             hookBluetoothDeviceResult(className, "getAncState") { miLinkAncState() }
             hookBluetoothDeviceResult(className, "getDeviceRunInfo") { 0 }
-            hookBluetoothDeviceResult(className, "getSpatialMode") { miLinkSpatialMode() }
+            hookBluetoothDeviceResult(className, "getSpatialMode") { miLinkSpatialMode(it.address) }
             hookBluetoothDeviceResult(className, "getWearStatus") { "0,0" }
             hookBluetoothDeviceResult(className, "isLeAudio") { false }
             hookAncCommand(className, "openAnc", 2, 1)
@@ -235,7 +230,6 @@ object MiLinkServiceHook : HookContext() {
         }
         classes.forEach { className ->
             hookStringAddressResult(className, "isMiTWS") { true }
-            hookStringAddressResult(className, "isSupportAudioSwitch") { miLinkSwitchState() }
             hookStringAddressResult(className, "getRingFindState") { miLinkFindRingActive() }
         }
     }
@@ -244,14 +238,13 @@ object MiLinkServiceHook : HookContext() {
         hookBluetoothDeviceResult("com.miui.headset.runtime.ProfileContext", "getDeviceId") { FAKE_DEVICE_ID }
         hookBluetoothDeviceResult("com.miui.headset.runtime.ProfileContext", "getBatteryLevel", reconnectOnRead = true) { miLinkBatteryLevels() }
         hookBluetoothDeviceResult("com.miui.headset.runtime.ProfileContext", "getFindRingState") { miLinkFindRingState() }
-        hookBluetoothDeviceResult("com.miui.headset.runtime.ProfileContext", "getAudioSpatialEffectState") { miLinkSpatialMode() }
+        hookBluetoothDeviceResult("com.miui.headset.runtime.ProfileContext", "getAudioSpatialEffectState") { miLinkSpatialMode(it.address) }
         hookBluetoothDeviceResult("com.miui.headset.runtime.AncBatteryController", "getDeviceId") { FAKE_DEVICE_ID }
         hookBluetoothDeviceResult("com.miui.headset.runtime.AncBatteryController", "getAncState") { miLinkAncState() }
         hookBluetoothDeviceResult("com.miui.headset.runtime.AncBatteryController", "getFindRingState") { miLinkFindRingState() }
-        hookBluetoothDeviceResult("com.miui.headset.runtime.AncBatteryController", "getMiAudioEffect") { miLinkSpatialMode() }
+        hookBluetoothDeviceResult("com.miui.headset.runtime.AncBatteryController", "getMiAudioEffect") { miLinkSpatialMode(it.address) }
         hookBluetoothDeviceResult("com.miui.headset.runtime.AncBatteryController", "getBatteryLevelCache", reconnectOnRead = true) { miLinkBatteryLevels() }
         hookBluetoothDeviceResult("com.miui.headset.runtime.AncBatteryController", "getHeadsetPropertyBlock", reconnectOnRead = true) { batteryPercentForMiLink() }
-        hookStringAddressResult("com.miui.headset.runtime.AncBatteryController", "getSwitchState") { miLinkSwitchState() }
         hookAncStateBlock()
         hookSpatialStateBlock()
         hookDeviceSpatialTypeModel()
@@ -263,10 +256,8 @@ object MiLinkServiceHook : HookContext() {
         hookHeadsetInfoNoArg("component4", reconnectOnRead = true) { miLinkBatteryLevels() }
         hookHeadsetInfoNoArg("getMode") { miLinkAncState() }
         hookHeadsetInfoNoArg("component5") { miLinkAncState() }
-        hookHeadsetInfoNoArg("getSwitchState") { miLinkSwitchState() }
-        hookHeadsetInfoNoArg("component8") { miLinkSwitchState() }
-        hookHeadsetInfoNoArg("getAudioEffectState") { miLinkAudioEffectState() }
-        hookHeadsetInfoNoArg("component10") { miLinkAudioEffectState() }
+        hookHeadsetInfoNoArg("getAudioEffectState") { miLinkAudioEffectState(it) }
+        hookHeadsetInfoNoArg("component10") { miLinkAudioEffectState(it) }
         hookHeadsetInfoNoArg("getFindRingState") { miLinkFindRingState() }
         hookHeadsetInfoNoArg("component11") { miLinkFindRingState() }
     }
@@ -275,7 +266,7 @@ object MiLinkServiceHook : HookContext() {
         className: String,
         methodName: String,
         reconnectOnRead: Boolean = false,
-        result: () -> Any
+        result: (BluetoothDevice) -> Any
     ) {
         runCatching {
             hookAfter(findMethod(className, methodName, BluetoothDevice::class.java)) {
@@ -287,7 +278,7 @@ object MiLinkServiceHook : HookContext() {
                 if (reconnectOnRead) {
                     requestPanelBluetoothStatus("$className.$methodName")
                 }
-                this.result = result()
+                this.result = result(device)
                 if (className == "com.miui.headset.runtime.AncBatteryController" && methodName == "getHeadsetPropertyBlock") {
                     notifyHeadsetPropertyChanged(instance, device, 4)
                 }
@@ -296,13 +287,13 @@ object MiLinkServiceHook : HookContext() {
         }.onFailure { Log.w(TAG, "hook $className.$methodName(BluetoothDevice) skipped", it) }
     }
 
-    private fun hookStringAddressResult(className: String, methodName: String, result: () -> Any) {
+    private fun hookStringAddressResult(className: String, methodName: String, result: (String) -> Any) {
         runCatching {
             hookAfter(findMethod(className, methodName, String::class.java)) {
                 val address = args[0] as? String ?: return@hookAfter
                 if (!isOppoAddress(address)) return@hookAfter
                 val old = this.result
-                this.result = result()
+                this.result = result(address)
                 Log.d(TAG, "$className.$methodName forced old=$old new=${this.result} address=$address")
             }
         }.onFailure { Log.w(TAG, "hook $className.$methodName(String) skipped", it) }
@@ -330,7 +321,7 @@ object MiLinkServiceHook : HookContext() {
                 if (!isOppoPod(device)) return@hookBefore
                 rememberHeadsetController(className, instance, device)
                 captureRuntimeContext(instance)
-                if (!spatialAudioPanelEnabled()) {
+                if (!spatialAudioPanelEnabled(device.address)) {
                     this.result = 0
                     Log.d(TAG, "$className.$methodName ignored: MiLink spatial option disabled address=${device.address}")
                     return@hookBefore
@@ -377,7 +368,7 @@ object MiLinkServiceHook : HookContext() {
                 if (!isOppoPod(device)) return@hookBefore
                 rememberHeadsetController("com.miui.headset.runtime.AncBatteryController", instance, device)
                 captureRuntimeContext(instance)
-                if (!spatialAudioPanelEnabled()) {
+                if (!spatialAudioPanelEnabled(device.address)) {
                     this.result = null
                     Log.d(TAG, "AncBatteryController.setMiAudioEffect ignored: MiLink spatial option disabled address=${device.address}")
                     return@hookBefore
@@ -398,7 +389,7 @@ object MiLinkServiceHook : HookContext() {
                 if (!isOppoPod(device)) return@hookBefore
                 rememberHeadsetController("com.miui.headset.runtime.AncBatteryController", instance, device)
                 captureRuntimeContext(instance)
-                if (!spatialAudioPanelEnabled()) {
+                if (!spatialAudioPanelEnabled(device.address)) {
                     this.result = 201
                     Log.d(TAG, "AncBatteryController.setHeadTracking ignored: MiLink spatial option disabled address=${device.address}")
                     return@hookBefore
@@ -416,15 +407,15 @@ object MiLinkServiceHook : HookContext() {
     private fun hookDeviceSpatialTypeModel() {
         runCatching {
             hookAfter(findMethodByParamCount("com.miui.headset.runtime.AncBatteryModel", "getDeviceSpatialType", 0)) {
-                if (!isTargetAncBatteryModel(instance)) return@hookAfter
-                this.result = miLinkDeviceSpatialType()
+                val device = targetAncBatteryDevice(instance) ?: return@hookAfter
+                this.result = miLinkDeviceSpatialType(device.address)
             }
         }.onFailure { Log.w(TAG, "hook AncBatteryModel.getDeviceSpatialType skipped", it) }
 
         runCatching {
             hookAfter(findMethod("com.miui.headset.runtime.AncBatteryModel", "setDeviceSpatialType", Int::class.javaPrimitiveType!!)) {
-                if (!isTargetAncBatteryModel(instance)) return@hookAfter
-                setObjectField(instance, "deviceSpatialType", miLinkDeviceSpatialType())
+                val device = targetAncBatteryDevice(instance) ?: return@hookAfter
+                setObjectField(instance, "deviceSpatialType", miLinkDeviceSpatialType(device.address))
             }
         }.onFailure { Log.w(TAG, "hook AncBatteryModel.setDeviceSpatialType skipped", it) }
     }
@@ -456,7 +447,7 @@ object MiLinkServiceHook : HookContext() {
                 if (!isOppoPod(device)) return@hookBefore
                 rememberHeadsetController("com.miui.headset.runtime.ProfileContext", instance, device)
                 captureRuntimeContext(instance)
-                if (!spatialAudioPanelEnabled()) {
+                if (!spatialAudioPanelEnabled(device.address)) {
                     this.result = null
                     Log.d(TAG, "ProfileContext.setAudioEffectState ignored: MiLink spatial option disabled address=${device.address}")
                     return@hookBefore
@@ -1126,58 +1117,132 @@ object MiLinkServiceHook : HookContext() {
         }.distinct()
     }
 
-    private fun hookCirculateHeadsetServiceInfo() {
-        runCatching {
-            hookAfter(findMethod("com.miui.circulate.api.service.CirculateServiceInfo", "setHeadsetId", String::class.java, Int::class.javaPrimitiveType!!)) {
-                val headsetId = args[0] as? String ?: return@hookAfter
-                val address = runCatching { getObjectField(instance, "deviceId") as? String }.getOrNull()
-                if (address != null && !isOppoAddress(address) && headsetId != FAKE_DEVICE_ID) return@hookAfter
-                if (address == null && headsetId != FAKE_DEVICE_ID) return@hookAfter
-                lastCirculateServiceInfo = WeakReference(instance)
-                lastCirculateHeadsetId = headsetId
-                lastCirculateHeadsetType = args[1] as? Int ?: lastCirculateHeadsetType
-                if (spatialAudioPanelEnabled()) return@hookAfter
-                applySpatialSwitchState(instance)
-                Log.d(TAG, "CirculateServiceInfo.setHeadsetId disabled spatial switch address=$address headsetId=$headsetId")
+    /**
+     * MiLink's detail refresh uses HeadsetDeviceInfo.audioEffectState to call
+     * HeadSetsDetail's native audio-effect section. A negative getter alone does not cover every
+     * data route, so enforce visibility at the final section renderer as well.
+     */
+    private fun hookSpatialAudioCardVisibility() {
+        val detailClass = findHeadSetsDetailClass() ?: run {
+            Log.w(TAG, "hook spatial audio card visibility skipped: HeadSetsDetail not found")
+            return
+        }
+
+        detailClass.declaredMethods
+            .firstOrNull { method ->
+                method.returnType == Void.TYPE &&
+                    method.parameterTypes.isEmpty() &&
+                    matchesMiLinkMethodName(method.name, "a0")
             }
-        }.onFailure { Log.w(TAG, "hook CirculateServiceInfo.setHeadsetId skipped", it) }
+            ?.apply { isAccessible = true }
+            ?.let { refreshMethod ->
+                runCatching {
+                    hookAfter(refreshMethod) {
+                        val detail = instance as? View ?: return@hookAfter
+                        spatialAudioDetail = WeakReference(detail)
+                        applySpatialAudioCardVisibility(detail)
+                    }
+                    Log.d(TAG, "hooked ${detailClass.name}.${refreshMethod.name} spatial audio visibility")
+                }.onFailure { Log.w(TAG, "hook spatial audio refresh skipped", it) }
+            }
+            ?: Log.w(TAG, "hook spatial audio refresh skipped: state refresh method not found")
+
+        runCatching {
+            val attachedMethod = detailClass.getDeclaredMethod("onAttachedToWindow").apply { isAccessible = true }
+            hookAfter(attachedMethod) {
+                val detail = instance as? View ?: return@hookAfter
+                spatialAudioDetail = WeakReference(detail)
+                applySpatialAudioCardVisibility(detail)
+            }
+            Log.d(TAG, "hooked ${detailClass.name}.onAttachedToWindow spatial audio visibility")
+        }.onFailure { Log.w(TAG, "hook spatial audio attach skipped", it) }
     }
 
-    // 把 serviceProperties.headset_switch_state 按 spatialAudioPanelEnabled() 写为 1/0，
-    // 仅在 OPPO 设备的 CirculateServiceInfo 上生效。供 setHeadsetId 钩子与运行时切换复用。
-    private fun applySpatialSwitchState(info: Any?) {
-        val serviceProperties = runCatching { getObjectField(info, "serviceProperties") }.getOrNull() ?: return
-        val bundle = runCatching { callMethod(serviceProperties, "getAll") as? Bundle }.getOrNull() ?: return
-        val newState = if (spatialAudioPanelEnabled()) 1 else 0
-        if (bundle.getInt("headset_switch_state", -1) == newState) return
-        bundle.putInt("headset_switch_state", newState)
-        Log.d(TAG, "applySpatialSwitchState newState=$newState")
+    private fun applySpatialAudioCardVisibility(detail: View) {
+        val deviceInfo = findHeadsetDetailDeviceInfo(detail) ?: return
+        val address = targetHeadsetDeviceInfoAddress(deviceInfo) ?: return
+        if (spatialAudioPanelEnabled(address)) return
+        // The same native card is deliberately reused for the lower custom button. Keep that
+        // user-configured control visible; in this state it no longer represents spatial audio.
+        if (customButtonPosition == CustomButtonPosition.LOWER && activeHandler() != null) return
+
+        val section = findDetailSection(detail, AUDIO_EFFECT_VIEW_ID)
+        val card = findViewByEntryName(detail, AUDIO_EFFECT_CARD_VIEW_ID)
+        val control = findViewByEntryName(detail, AUDIO_EFFECT_VIEW_ID)
+        val sectionApplied = applySectionVisibility(section, card, control, false, listOf("l", "o", "m"))
+        val flagApplied = setDetailVisibilityFlag(
+            detail,
+            setterName = "setAudioEffectVisible",
+            fieldName = "audioEffectVisible",
+            visible = false,
+        )
+        requestNativeDetailHeightRefresh(detail)
+        Log.d(
+            TAG,
+            "hidden native spatial audio card address=$address section=$sectionApplied flag=$flagApplied " +
+                "cardFound=${card != null} controlFound=${control != null}"
+        )
     }
 
-    // 切换配置后立即更新已 attach 面板的 headset_switch_state 并重触发 setHeadsetId，
-    // 让面板重新读取 Bundle，避免空间音频开关残留显示。
-    private fun refreshSpatialSwitchVisibility() {
-        val info = lastCirculateServiceInfo?.get() ?: return
-        val headsetId = lastCirculateHeadsetId ?: return
-        applySpatialSwitchState(info)
-        runCatching { callMethod(info, "setHeadsetId", headsetId, lastCirculateHeadsetType) }
-            .onFailure { Log.w(TAG, "refreshSpatialSwitchVisibility: re-trigger setHeadsetId failed", it) }
-        Log.d(TAG, "refreshSpatialSwitchVisibility headsetId=$headsetId enabled=$milinkSpatialAudioOptionEnabled")
+    private fun refreshSpatialAudioCardVisibility() {
+        val detail = spatialAudioDetail?.get() ?: return
+        detail.post {
+            val refreshed = runCatching {
+                val method = findDetailMethod(detail, listOf("a0")) ?: return@runCatching false
+                method.invoke(detail)
+                true
+            }.onFailure { Log.w(TAG, "refresh spatial audio card failed", it) }.getOrDefault(false)
+            if (!refreshed) applySpatialAudioCardVisibility(detail)
+        }
+    }
+
+    private fun requestNativeDetailHeightRefresh(detail: View) {
+        detail.post {
+            val refreshed = runCatching {
+                val method = findDetailMethod(detail, listOf("W")) ?: return@runCatching false
+                method.invoke(detail)
+                true
+            }.onFailure { Log.w(TAG, "HeadSetsDetail native height refresh failed", it) }.getOrDefault(false)
+            if (!refreshed) {
+                detail.requestLayout()
+                (detail.parent as? View)?.requestLayout()
+            }
+        }
+    }
+
+    private fun targetHeadsetDeviceInfoAddress(deviceInfo: Any): String? {
+        val addressCandidates = readStringMembers(
+            deviceInfo,
+            listOf("mac", "deviceId", "address", "bluetoothAddress")
+        )
+        addressCandidates.firstOrNull { bluetoothAddressPattern.matches(it) }?.let { address ->
+            val name = readStringMembers(deviceInfo, listOf("name", "deviceName")).firstOrNull().orEmpty()
+            if (isOppoAddress(address) || name.contains("oppo", ignoreCase = true)) {
+                knownOppoAddresses.add(address.uppercase())
+                return address
+            }
+        }
+
+        if (addressCandidates.any { it.equals(FAKE_DEVICE_ID, ignoreCase = true) }) {
+            return currentAddress?.takeIf(::isOppoAddress)
+        }
+        val deviceName = readStringMembers(deviceInfo, listOf("name", "deviceName")).firstOrNull().orEmpty()
+        return currentAddress?.takeIf { deviceName.contains("oppo", ignoreCase = true) && isOppoAddress(it) }
     }
 
     private fun hookHeadsetInfoNoArg(
         methodName: String,
         reconnectOnRead: Boolean = false,
-        result: () -> Any
+        result: (String) -> Any
     ) {
         runCatching {
             hookAfter(findMethodByParamCount("com.miui.headset.api.HeadsetInfo", methodName, 0)) {
-                if (!isTargetHeadsetInfo(instance)) return@hookAfter
+                val address = targetHeadsetInfoAddress(instance) ?: return@hookAfter
                 val old = this.result
                 if (reconnectOnRead) {
                     requestPanelBluetoothStatus("HeadsetInfo.$methodName")
                 }
-                this.result = result()
+                this.result = result(address)
                 Log.d(TAG, "HeadsetInfo.$methodName forced old=$old new=${this.result}")
             }
         }.onFailure { Log.w(TAG, "hook HeadsetInfo.$methodName skipped", it) }
@@ -1198,6 +1263,7 @@ object MiLinkServiceHook : HookContext() {
             addAction(OppoPodsAction.ACTION_PODS_GAME_MODE_CHANGED)
             addAction(OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CHANGED)
             addAction(OppoPodsAction.ACTION_PODS_SPATIAL_SOUND_CHANGED)
+            addAction(OppoPodsAction.ACTION_PODS_PROFILE_CHANGED)
             addAction(OppoPodsAction.ACTION_MILINK_SPATIAL_AUDIO_OPTION_CHANGED)
             addAction(OppoPodsAction.ACTION_CUSTOM_BUTTON_FUNCTION_CHANGED)
             addAction(OppoPodsAction.ACTION_CUSTOM_BUTTON_POSITION_CHANGED)
@@ -1205,10 +1271,25 @@ object MiLinkServiceHook : HookContext() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
+                    OppoPodsAction.ACTION_PODS_PROFILE_CHANGED -> {
+                        val address = intent.getStringExtra("address")
+                            ?: intent.getStringExtra("device_address") ?: return
+                        val profileJson = intent.getStringExtra(OppoPodsAction.EXTRA_PROFILE_JSON) ?: return
+                        val profile = runCatching { DeviceProfileStore.parse(profileJson) }
+                            .onFailure { Log.w(TAG, "invalid device profile", it) }.getOrNull() ?: return
+                        spatialAudioState.updateProfile(address, profile)
+                        currentAddress = address
+                        currentName = intent.getStringExtra("device_name") ?: currentName
+                        knownOppoAddresses.add(address.uppercase())
+                        saveState(context)
+                        refreshSpatialAudioCardVisibility()
+                        notifySpatialUiChanged()
+                        Log.d(TAG, "device profile=${profile.name} spatialAudio=${profile.spatialAudioVisible}")
+                    }
                     OppoPodsAction.ACTION_MILINK_SPATIAL_AUDIO_OPTION_CHANGED -> {
                         refreshMilinkSpatialAudioOption(intent)
                         saveState(context)
-                        refreshSpatialSwitchVisibility()
+                        refreshSpatialAudioCardVisibility()
                         notifySpatialUiChanged()
                     }
                     OppoPodsAction.ACTION_CUSTOM_BUTTON_FUNCTION_CHANGED -> {
@@ -1226,6 +1307,7 @@ object MiLinkServiceHook : HookContext() {
                         currentAddress = intent.getStringExtra("address") ?: currentAddress
                         currentName = intent.getStringExtra("device_name") ?: currentName
                         currentAddress?.let { knownOppoAddresses.add(it.uppercase()) }
+                        refreshSpatialAudioCardVisibility()
                     }
                     OppoPodsAction.ACTION_PODS_DISCONNECTED -> {
                         currentAddress = intent.getStringExtra("address") ?: currentAddress
@@ -1310,13 +1392,13 @@ object MiLinkServiceHook : HookContext() {
         return normalized == currentAddress?.uppercase() || normalized in knownOppoAddresses
     }
 
-    private fun isTargetHeadsetInfo(info: Any?): Boolean {
-        if (info == null) return false
+    private fun targetHeadsetInfoAddress(info: Any?): String? {
+        if (info == null) return null
         listOf("getAddress", "component1").forEach { method ->
             val address = runCatching { callMethod(info, method) as? String }.getOrNull()
-            if (address != null && isOppoAddress(address)) return true
+            if (address != null && isOppoAddress(address)) return address
         }
-        return false
+        return null
     }
 
     private fun miLinkAncState(): Int {
@@ -1346,10 +1428,9 @@ object MiLinkServiceHook : HookContext() {
         return activeHandler()?.isActive() ?: false
     }
 
-    private fun miLinkSpatialMode(): Int {
+    private fun miLinkSpatialMode(address: String?): Int {
         loadState()
-        if (!spatialAudioPanelEnabled()) return -1
-        return miLinkSpatialModeFromMode(currentSpatialAudioMode)
+        return miLinkSpatialModeFromMode(currentSpatialAudioMode, address)
     }
 
     private fun oppoSpatialFromMiLink(mode: Int): Int {
@@ -1360,8 +1441,8 @@ object MiLinkServiceHook : HookContext() {
         }
     }
 
-    private fun miLinkSpatialModeFromMode(mode: Int): Int {
-        if (!spatialAudioPanelEnabled()) return -1
+    private fun miLinkSpatialModeFromMode(mode: Int, address: String?): Int {
+        if (!spatialAudioPanelEnabled(address)) return -1
         return when (mode.coerceIn(SpatialAudioMode.OFF, SpatialAudioMode.HEAD_TRACKING)) {
             SpatialAudioMode.HEAD_TRACKING -> 11
             SpatialAudioMode.FIXED -> 1
@@ -1369,29 +1450,25 @@ object MiLinkServiceHook : HookContext() {
         }
     }
 
-    private fun miLinkAudioEffectState(): Int {
+    private fun miLinkAudioEffectState(address: String?): Int {
         loadState()
-        return currentAudioEffectState()
+        return currentAudioEffectState(address)
     }
 
-    private fun miLinkDeviceSpatialType(): Int {
-        return if (spatialAudioPanelEnabled()) 1 else 0
+    private fun miLinkDeviceSpatialType(address: String?): Int {
+        return if (spatialAudioPanelEnabled(address)) 1 else 0
     }
 
-    private fun miLinkSwitchState(): Int {
-        return if (spatialAudioPanelEnabled()) 1 else 0
-    }
-
-    private fun currentAudioEffectState(): Int {
-        return if (spatialAudioPanelEnabled()) {
+    private fun currentAudioEffectState(address: String?): Int {
+        return if (spatialAudioPanelEnabled(address)) {
             currentSpatialAudioMode.coerceIn(SpatialAudioMode.OFF, SpatialAudioMode.HEAD_TRACKING)
         } else {
             -1
         }
     }
 
-    private fun spatialAudioPanelEnabled(): Boolean {
-        return milinkSpatialAudioOptionEnabled
+    private fun spatialAudioPanelEnabled(address: String? = currentAddress): Boolean {
+        return spatialAudioState.isEnabled(address, milinkSpatialAudioOptionEnabled)
     }
 
     private fun updateSpatialAudioMode(mode: Int) {
@@ -1583,8 +1660,8 @@ object MiLinkServiceHook : HookContext() {
         mode: Int = currentSpatialAudioMode
     ) {
         val targetDevice = device ?: return
-        val spatialMode = miLinkSpatialModeFromMode(mode)
-        val audioEffectState = currentAudioEffectState()
+        val spatialMode = miLinkSpatialModeFromMode(mode, targetDevice.address)
+        val audioEffectState = currentAudioEffectState(targetDevice.address)
         listOf(owner, lastHeadsetController, lastProfileContext)
             .distinctBy { it?.javaClass?.name }
             .forEach { target ->
@@ -1600,7 +1677,7 @@ object MiLinkServiceHook : HookContext() {
         val model = runCatching { getObjectField(owner, "ancBatteryModel") }.getOrNull() ?: return
         if (!isTargetAncBatteryModel(model, device)) return
         runCatching { setObjectField(model, "spatialState", spatialMode) }
-        runCatching { setObjectField(model, "deviceSpatialType", miLinkDeviceSpatialType()) }
+        runCatching { setObjectField(model, "deviceSpatialType", miLinkDeviceSpatialType(device.address)) }
     }
 
     private fun notifyProfileAudioEffectListeners(owner: Any?, audioEffectState: Int) {
@@ -1632,10 +1709,14 @@ object MiLinkServiceHook : HookContext() {
     }
 
     private fun isTargetAncBatteryModel(model: Any?, fallbackDevice: BluetoothDevice? = lastHeadsetDevice): Boolean {
+        return targetAncBatteryDevice(model, fallbackDevice) != null
+    }
+
+    private fun targetAncBatteryDevice(model: Any?, fallbackDevice: BluetoothDevice? = lastHeadsetDevice): BluetoothDevice? {
         val device = runCatching { callMethod(model, "getBluetoothDevice") as? BluetoothDevice }.getOrNull()
             ?: fallbackDevice
-            ?: return false
-        return isOppoPod(device)
+            ?: return null
+        return device.takeIf { isOppoPod(it) }
     }
 
     // hook HeadSetsDetail.onDetachedFromWindow，用标志位标记面板正在销毁，

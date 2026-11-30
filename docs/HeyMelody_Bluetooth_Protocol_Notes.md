@@ -131,7 +131,9 @@ OppoPods 当前已经使用或解析的命令：
 
 ### 空间音频
 
-当前 OppoPods 按官方新空间音频协议实现三档控制，只使用 `0x0422 setHeadsetSpatialType`，暂不把 `0x0403 featureId=0x1B` 当作三档菜单的控制路径。
+空间功能的 UI 档位来自白名单，控制协议由 `0x8100` 握手能力位图决定：耳机报告能力位 47（同时支持 `0x012A` 和 `0x0422`）时，使用空间类型查询与设置；否则，使用 `0x0403 featureId=0x1B` 两态开关。即使 UI 只开放“关闭/固定”，也可能使用新空间类型协议。
+
+2026-11-29 对 HeyMelody 17.6.5 的核对显示：官方也根据实时能力选择耳机新模式协议，页面档位另由 `spatialTypes` 决定；不能把 `0x0422` 等同于必有三档，也不能把“空间音效”名称等同于旧开关协议。详见 [HeyMelody 17.6.5 空间处理研究](HeyMelody_17_6_5_Spatial_Audio_Findings.md)。
 
 完整外层包：
 
@@ -349,9 +351,9 @@ MiLink 的模式值和 OPPO 空间音频类型映射：
 
 Hook 方法：
 
-- 开关开启时，`MiLinkServiceHook` 让 `getSpatialMode` / `getMiAudioEffect` / `getAudioSpatialEffectState` 返回当前空间音频状态，并 hook `setSpatialMode` / `setMiAudioEffect` / `setHeadTracking` / `setAudioEffectState` 转发为 OPPO `0x0422`。
-- 开关关闭时，MiLink 空间音频相关 getter 返回 unsupported，`isSupportAudioSwitch` / `getSwitchState` 返回不支持，MiLink 发起的空间音频命令被拦截，不发送 OPPO 包。
-- UI 同步时写入 `AncBatteryModel.spatialState` 和 `deviceSpatialType`，并通知 `headsetPropertyChangeListener` 的 updateType `9` 和 `4`。
+- 全局开关开启且当前设备配置的 `spatialAudioVisible=true` 时，`MiLinkServiceHook` 返回空间模式状态，并将 MiLink 设置转发到 RFCOMM 控制器；全局开关关闭、当前配置未开放头部跟踪，或尚未收到该设备的配置档时，空间音频 getter 返回 unsupported。另在 `HeadSetsDetail` 状态刷新后同步隐藏原生空间音频区块并更新其可见状态，避免互联菜单沿用 MiLink 自身 `audioEffectState` 再次显示卡片。不会改写通用 `headset_switch_state`，以免影响其他互联功能。Enco Air5 Pro（`06C410`，当前白名单 `spatialTypes=[0,1]`）不开放 MiLink 原生空间模式菜单；其空间音效开关仍按耳机握手能力选择控制协议。
+- MiLink 按蓝牙地址保存 `ACTION_PODS_PROFILE_CHANGED` 中的设备能力，收到配置变更时立即刷新已打开的面板。蓝牙进程在连接、手动切换配置、productId 精确识别及 `ACTION_REFRESH_STATUS` 请求时补发配置档，避免 MiLink 晚注册或未打开 App 时丢失能力信息。
+- 头部跟踪模式 UI 同步时写入 `AncBatteryModel.spatialState` 和 `deviceSpatialType`，并通知 `headsetPropertyChangeListener` 的 updateType `9` 和 `4`。音效开关保留在独立开关 UI 路径，不将设备伪装成支持头部跟踪的型号。
 
 ## OppoPods 当前落地
 
