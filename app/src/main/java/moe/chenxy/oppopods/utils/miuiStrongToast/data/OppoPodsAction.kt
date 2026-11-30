@@ -42,7 +42,7 @@ object OppoPodsAction {
     const val ACTION_CUSTOM_BUTTON_POSITION_CHANGED = "chen.action.oppopods.custom_button_position_changed"
     // 当前设备配置档变更广播（App → com.android.bluetooth），携带 EXTRA_PROFILE_JSON
     const val ACTION_ACTIVE_PROFILE_CHANGED = "chen.action.oppopods.active_profile_changed"
-    // RFCOMM 按 productId 精确识别后的配置档（com.android.bluetooth → App）
+    // 当前设备配置档快照（com.android.bluetooth → App / MiLink / 系统设置）
     const val ACTION_PODS_PROFILE_CHANGED = "chen.action.oppopods.pods_profile_changed"
 
     // 通透人声变体（App → com.android.bluetooth）

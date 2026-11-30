@@ -118,10 +118,10 @@ data class DeviceCapabilities(
     /** 规范模式名 → protocolIndex（发送 ANC 时用）。 */
     val ancNameToIndex: Map<String, Int> = emptyMap(),
 ) {
-    /** 空间音频三模式（0x0422 + 0x012A），需要白名单声明 headTracking。 */
+    /** 白名单是否开放头部跟踪选项；控制协议由连接时读取的耳机能力另行决定。 */
     val hasSpatialAudio: Boolean get() = spatialTypes.contains(SpatialAudioMode.HEAD_TRACKING)
 
-    /** 旧版空间音效开关（feature 0x1B），仅有开/关两态。 */
+    /** 白名单开放的空间功能未包含头部跟踪选项。 */
     val hasSpatialSound: Boolean get() = spatialTypes.isNotEmpty() && !hasSpatialAudio
 
     /** 游戏模式使用的 feature id：新设备 0x28 主开关，旧设备 0x06 低延迟。 */
